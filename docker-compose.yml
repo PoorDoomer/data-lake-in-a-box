@@ -1,0 +1,133 @@
+version: "3.8"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: datalake-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-datalake}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-datalake_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-datalake}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./configs/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-datalake}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    container_name: datalake-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  nifi:
+    image: apache/nifi:latest
+    container_name: datalake-nifi
+    environment:
+      SINGLE_USER_CREDENTIALS_USERNAME: admin
+      SINGLE_USER_CREDENTIALS_PASSWORD: admin123456789
+    ports:
+      - "8443:8443"
+    volumes:
+      - nifi_data:/opt/nifi/nifi-current/conf
+      - ./configs/nifi:/opt/nifi/nifi-current/custom-conf
+    healthcheck:
+      test: ["CMD-SHELL", "curl -k https://localhost:8443/nifi/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  superset:
+    image: apache/superset:latest
+    container_name: datalake-superset
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-supersecretkey123}
+      SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER:-admin}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:-admin}
+    ports:
+      - "8088:8088"
+    volumes:
+      - superset_data:/app/superset_home
+      - ./configs/superset/init_superset.sh:/docker-entrypoint-initdb.d/init_superset.sh
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8088/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  dagster-webserver:
+    image: dagster/dagster-k8s:latest
+    container_name: datalake-dagster-webserver
+    command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000"]
+    environment:
+      DAGSTER_HOME: /opt/dagster/dagster_home
+      DAGSTER_PG_HOST: postgres
+      DAGSTER_PG_USER: ${POSTGRES_USER:-datalake}
+      DAGSTER_PG_PASSWORD: ${POSTGRES_PASSWORD:-datalake_secret}
+      DAGSTER_PG_DB: ${POSTGRES_DB:-datalake}
+    ports:
+      - "3000:3000"
+    volumes:
+      - dagster_data:/opt/dagster/dagster_home
+      - ./configs/dagster:/opt/dagster/dagster_home/config
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/server_info || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  dagster-daemon:
+    image: dagster/dagster-k8s:latest
+    container_name: datalake-dagster-daemon
+    command: ["dagster-daemon", "run"]
+    environment:
+      DAGSTER_HOME: /opt/dagster/dagster_home
+      DAGSTER_PG_HOST: postgres
+      DAGSTER_PG_USER: ${POSTGRES_USER:-datalake}
+      DAGSTER_PG_PASSWORD: ${POSTGRES_PASSWORD:-datalake_secret}
+      DAGSTER_PG_DB: ${POSTGRES_DB:-datalake}
+    volumes:
+      - dagster_data:/opt/dagster/dagster_home
+      - ./configs/dagster:/opt/dagster/dagster_home/config
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  minio_data:
+  nifi_data:
+  superset_data:
+  dagster_data:
